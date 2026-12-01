@@ -1,0 +1,284 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../core/network/data_revision.dart';
+import '../../../shared/widgets/api_feedback.dart';
+import '../../auth/providers/auth_provider.dart';
+import '../../schedule/providers/schedule_providers.dart';
+
+final aiPlansProvider = FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) {
+  final user = ref.watch(authProvider);
+  if (user == null) return Future.value([]);
+  return ref.watch(apiClientProvider).all('/ai/plans');
+});
+
+final aiPlanProvider = FutureProvider.autoDispose.family<Map<String, dynamic>, String>((ref, id) {
+  ref.watch(authProvider);
+  return ref.watch(apiClientProvider).object('GET', '/ai/plans/$id');
+});
+
+class AiPlannerScreen extends ConsumerWidget {
+  const AiPlannerScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final plans = ref.watch(aiPlansProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('AI Smart Planner')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => context.push('/ai-planner/new'),
+        icon: const Icon(Icons.auto_awesome), label: const Text('Buat rencana'),
+      ),
+      body: plans.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, _) => ApiFailure(error: error, retry: () => ref.invalidate(aiPlansProvider)),
+        data: (rows) => RefreshIndicator(
+          onRefresh: () async { ref.invalidate(aiPlansProvider); await ref.read(aiPlansProvider.future); },
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+            children: [
+              const Text('AI membuat draft. Jadwal aktif hanya bertambah setelah kamu meninjau dan menyetujuinya.'),
+              const SizedBox(height: 16),
+              if (rows.isEmpty) const Text('Belum ada rencana AI.'),
+              for (final plan in rows) Card(child: ListTile(
+                title: Text(plan['title'] as String),
+                subtitle: Text('${plan['start_date']} - ${plan['end_date']}\n${plan['status']} • ${plan['items_count']} aktivitas'),
+                isThreeLine: true, trailing: const Icon(Icons.chevron_right),
+                onTap: () => context.push('/ai-planner/${plan['id']}'),
+              )),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AiPlanGenerateScreen extends ConsumerStatefulWidget {
+  const AiPlanGenerateScreen({super.key});
+  @override
+  ConsumerState<AiPlanGenerateScreen> createState() => _AiPlanGenerateState();
+}
+
+class _AiPlanGenerateState extends ConsumerState<AiPlanGenerateScreen> {
+  final _form = GlobalKey<FormState>();
+  final _fields = <String, TextEditingController>{};
+  bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final today = DateTime.now();
+    for (final entry in {
+      'prompt': '', 'start_date': DateFormat('yyyy-MM-dd').format(today),
+      'end_date': DateFormat('yyyy-MM-dd').format(today.add(const Duration(days: 6))),
+      'timezone': 'Asia/Jakarta', 'day_start': '07:00', 'day_end': '22:00',
+      'break_minutes': '15', 'default_duration_minutes': '60', 'notes': '',
+    }.entries) { _fields[entry.key] = TextEditingController(text: entry.value); }
+  }
+
+  @override
+  void dispose() { for (final field in _fields.values) { field.dispose(); } super.dispose(); }
+  String value(String name) => _fields[name]!.text.trim();
+
+  Future<void> _generate() async {
+    if (!_form.currentState!.validate() || _busy) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      final plan = await ref.read(apiClientProvider).object('POST', '/ai/plans/generate', data: {
+        'prompt': value('prompt'), 'start_date': value('start_date'), 'end_date': value('end_date'),
+        'timezone': value('timezone'), 'preferences': {
+          'day_start': value('day_start'), 'day_end': value('day_end'),
+          'break_minutes': int.parse(value('break_minutes')),
+          'default_duration_minutes': int.parse(value('default_duration_minutes')),
+          'notes': value('notes'),
+        },
+      });
+      if (!mounted) return;
+      ref.invalidate(aiPlansProvider);
+      context.replace('/ai-planner/${plan['id']}');
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Widget field(String key, String label, {int lines = 1, bool number = false, bool optional = false}) => Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: TextFormField(
+      controller: _fields[key], decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
+      maxLines: lines, keyboardType: number ? TextInputType.number : TextInputType.text,
+      validator: (text) {
+        if (!optional && (text == null || text.trim().isEmpty)) return 'Wajib diisi';
+        if (number && int.tryParse(text ?? '') == null) return 'Masukkan bilangan bulat';
+        return null;
+      },
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Buat draft dengan AI')),
+    body: Form(key: _form, child: AbsorbPointer(absorbing: _busy, child: ListView(
+      padding: const EdgeInsets.all(20), children: [
+        const Text('Instruksi dan waktu jadwal yang terisi akan dikirim ke Groq. Jangan masukkan informasi rahasia. Maksimal 14 hari dan 80 aktivitas per rencana.'),
+        const SizedBox(height: 16),
+        field('prompt', 'Aktivitas, frekuensi, durasi, prioritas, dan deadline', lines: 5),
+        field('start_date', 'Tanggal mulai (YYYY-MM-DD)'), field('end_date', 'Tanggal akhir (YYYY-MM-DD)'),
+        field('timezone', 'Zona waktu IANA'), field('day_start', 'Jam aktif mulai (HH:mm)'),
+        field('day_end', 'Jam aktif selesai (HH:mm)'), field('break_minutes', 'Jeda antaraktivitas (menit)', number: true),
+        field('default_duration_minutes', 'Durasi default jika tidak disebutkan (menit)', number: true),
+        field('notes', 'Preferensi tambahan', lines: 3, optional: true),
+        if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 16), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+        FilledButton(onPressed: _busy ? null : _generate, child: Text(_busy ? 'Menyusun draft...' : 'Hasilkan draft')),
+      ],
+    ))),
+  );
+}
+
+class AiPlanDetailScreen extends ConsumerStatefulWidget {
+  const AiPlanDetailScreen({super.key, required this.id});
+  final String id;
+  @override
+  ConsumerState<AiPlanDetailScreen> createState() => _AiPlanDetailState();
+}
+
+class _AiPlanDetailState extends ConsumerState<AiPlanDetailScreen> {
+  bool _busy = false;
+  String? _error;
+
+  Future<bool> _confirm(String title, String text) async => await showDialog<bool>(
+    context: context, builder: (context) => AlertDialog(title: Text(title), content: Text(text), actions: [
+      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Batal')),
+      FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Ya, lanjutkan')),
+    ]),
+  ) ?? false;
+
+  Future<void> _mutate(String method, String suffix, {Map<String, dynamic>? data, bool close = false}) async {
+    if (_busy) return;
+    setState(() { _busy = true; _error = null; });
+    try {
+      await ref.read(apiClientProvider).request(method, '/ai/plans/${widget.id}$suffix', data: data);
+      if (!mounted) return;
+      ref.invalidate(aiPlansProvider);
+      ref.invalidate(aiPlanProvider(widget.id));
+      if (suffix == '/approve') {
+        ref.invalidate(scheduleEntriesProvider);
+        ref.read(dataRevisionProvider.notifier).state++;
+      }
+      if (close) context.pop();
+    } catch (error) { if (mounted) setState(() => _error = error.toString()); }
+    finally { if (mounted) setState(() => _busy = false); }
+  }
+
+  Future<void> _edit(Map<String, dynamic> item) async {
+    final data = await showDialog<Map<String, dynamic>>(
+      context: context, builder: (_) => _EditPlanItemDialog(item: item),
+    );
+    if (data != null && mounted) await _mutate('PUT', '/items/${item['id']}', data: data);
+  }
+
+  String displayTime(dynamic value) => DateFormat('dd MMM yyyy HH:mm').format(DateTime.parse(value as String).toLocal());
+
+  @override
+  Widget build(BuildContext context) {
+    final result = ref.watch(aiPlanProvider(widget.id));
+    return Scaffold(
+      appBar: AppBar(title: const Text('Tinjau rencana AI')),
+      body: result.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, _) => ApiFailure(error: error, retry: () => ref.invalidate(aiPlanProvider(widget.id))),
+        data: (plan) {
+          final items = (plan['items'] as List).cast<Map<String, dynamic>>();
+          final draft = plan['status'] == 'draft';
+          return AbsorbPointer(absorbing: _busy, child: ListView(padding: const EdgeInsets.all(20), children: [
+            Text(plan['title'] as String, style: Theme.of(context).textTheme.headlineSmall),
+            Text('${plan['status']} • ${plan['start_date']} - ${plan['end_date']} • ${plan['timezone']}'),
+            const SizedBox(height: 12),
+            Text(plan['prompt'] as String),
+            const SizedBox(height: 12),
+            const Text('Waktu pada kartu mengikuti zona waktu perangkat. Form edit menggunakan UTC. Periksa jumlah, durasi, dan semua aktivitas sebelum menyetujui.'),
+            if (_busy) const LinearProgressIndicator(),
+            if (_error != null) Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+            if (items.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('Draft kosong tidak dapat disetujui.')),
+            for (final item in items) Card(child: Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(item['title'] as String, style: Theme.of(context).textTheme.titleMedium),
+              Text('${displayTime(item['start_datetime'])} - ${displayTime(item['end_datetime'])}'),
+              Text('${item['activity_type']} • ${item['priority']}'),
+              if (item['description'] != null) Text(item['description'] as String),
+              if (draft) Row(children: [
+                TextButton(onPressed: () => _edit(item), child: const Text('Edit')),
+                TextButton(onPressed: () async {
+                  if (await _confirm('Hapus aktivitas?', 'Aktivitas ini akan dihapus dari draft.') && mounted) {
+                    await _mutate('DELETE', '/items/${item['id']}');
+                  }
+                }, child: const Text('Hapus')),
+              ]),
+            ]))),
+            if (draft) FilledButton(onPressed: items.isEmpty || _busy ? null : () async {
+              if (await _confirm('Setujui rencana?', '${items.length} aktivitas akan disimpan ke jadwal aktif setelah validasi ulang.') && mounted) {
+                await _mutate('POST', '/approve');
+              }
+            }, child: const Text('Setujui dan simpan ke Schedule')),
+            OutlinedButton(onPressed: () async {
+              if (await _confirm('Hapus rencana?', 'Riwayat rencana dihapus. Jadwal yang sudah disetujui tidak ikut dihapus.') && mounted) {
+                await _mutate('DELETE', '', close: true);
+              }
+            }, child: const Text('Hapus rencana')),
+          ]));
+        },
+      ),
+    );
+  }
+}
+
+class _EditPlanItemDialog extends StatefulWidget {
+  const _EditPlanItemDialog({required this.item});
+  final Map<String, dynamic> item;
+  @override
+  State<_EditPlanItemDialog> createState() => _EditPlanItemDialogState();
+}
+
+class _EditPlanItemDialogState extends State<_EditPlanItemDialog> {
+  final _form = GlobalKey<FormState>();
+  final _fields = <String, TextEditingController>{};
+  late String _priority;
+  @override
+  void initState() {
+    super.initState();
+    _priority = widget.item['priority'] as String;
+    for (final key in ['title', 'description', 'activity_type', 'start_datetime', 'end_datetime']) {
+      var value = widget.item[key]?.toString() ?? '';
+      if (key.endsWith('_datetime')) value = DateFormat('yyyy-MM-dd HH:mm:ss').format(DateTime.parse(value).toUtc());
+      _fields[key] = TextEditingController(text: value);
+    }
+  }
+  @override
+  void dispose() { for (final field in _fields.values) { field.dispose(); } super.dispose(); }
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Edit aktivitas draft'),
+    content: SizedBox(width: 480, child: Form(key: _form, child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      const Text('Waktu UTC: WIB dikurangi 7 jam. Format YYYY-MM-DD HH:mm:ss.'),
+      for (final entry in _fields.entries) TextFormField(
+        controller: entry.value, decoration: InputDecoration(labelText: entry.key.endsWith('_datetime') ? '${entry.key} (UTC)' : entry.key),
+        maxLines: entry.key == 'description' ? 3 : 1,
+        validator: (value) => entry.key != 'description' && (value == null || value.trim().isEmpty) ? 'Wajib diisi' : null,
+      ),
+      DropdownButtonFormField<String>(initialValue: _priority, items: ['low', 'medium', 'high'].map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(), onChanged: (value) { if (value != null) _priority = value; }),
+    ])))),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Batal')),
+      FilledButton(onPressed: () {
+        if (!_form.currentState!.validate()) return;
+        Navigator.pop(context, <String, dynamic>{
+          for (final entry in _fields.entries) entry.key: entry.key == 'description' && entry.value.text.trim().isEmpty ? null : entry.value.text.trim(),
+          'priority': _priority,
+        });
+      }, child: const Text('Simpan perubahan')),
+    ],
+  );
+}

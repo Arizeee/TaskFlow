@@ -1,0 +1,49 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../shared/widgets/api_feedback.dart';
+import '../../../shared/widgets/app_submit_button.dart';
+import '../../auth/providers/auth_provider.dart';
+
+class ProfileScreen extends ConsumerWidget {
+  const ProfileScreen({super.key});
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final user = ref.watch(authProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Profil')),
+      body: ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const CircleAvatar(radius: 36, child: Icon(Icons.person, size: 36)),
+          const SizedBox(height: 20),
+          Text(
+            user?.name ?? '',
+            style: Theme.of(context).textTheme.headlineSmall,
+            textAlign: TextAlign.center,
+          ),
+          Text(user?.email ?? '', textAlign: TextAlign.center),
+          const SizedBox(height: 24),
+          const Text(
+            'Data tersimpan di server. Untuk versi web ini, muat ulang halaman mengakhiri sesi login.',
+          ),
+          const SizedBox(height: 20),
+          const ListTile(
+            leading: Icon(Icons.manage_accounts_outlined),
+            title: Text('Edit profil dan foto'),
+            subtitle: Text('Belum tersedia'),
+            enabled: false,
+          ),
+          const SizedBox(height: 24),
+          AppSubmitButton(
+            label: 'Keluar',
+            onPressed: () => apiAction(
+              context,
+              () => ref.read(authProvider.notifier).signOut(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

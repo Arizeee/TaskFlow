@@ -1,0 +1,148 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:taskflow/features/tasks/models/task.dart';
+import 'package:taskflow/features/tasks/providers/tasks_providers.dart';
+
+/// Exercises the full CRUD chain: TasksNotifier → TaskRepository (mock).
+void main() {
+  late ProviderContainer container;
+
+  setUp(() {
+    container = ProviderContainer();
+  });
+
+  tearDown(() => container.dispose());
+
+  Future<List<Task>> load() => container.read(tasksProvider.future);
+
+  test('seed loads 8 tasks with pending-first sorting selectors', () async {
+    final tasks = await load();
+    expect(tasks, hasLength(8));
+
+    // Dashboard selector: only today's tasks, pending first.
+    final today = container.read(todayTasksProvider);
+    expect(today, hasLength(4));
+    expect(today.first.isDone, isFalse);
+    expect(today.last.isDone, isTrue);
+
+    expect(container.read(todayTodoCountProvider), 3);
+    expect(container.read(todayDoneCountProvider), 1);
+  });
+
+  test('add assigns a fresh id and persists', () async {
+    await load();
+    final before = container.read(tasksProvider).value!.length;
+
+    final created = await container.read(tasksProvider.notifier).add(Task(
+          id: 'draft',
+          title: 'Unit test task',
+          categoryId: 'cat-work',
+          priority: TaskPriority.low,
+          dueDate: Task.dayOf(DateTime.now()),
+          createdAt: DateTime.now(),
+        ));
+
+    expect(created.id, isNot('draft'));
+    final tasks = container.read(tasksProvider).value!;
+    expect(tasks, hasLength(before + 1));
+    expect(tasks.any((t) => t.id == created.id && t.title == 'Unit test task'), isTrue);
+  });
+
+  test('toggle flips completion and stamps completedAt', () async {
+    await load();
+    final notifier = container.read(tasksProvider.notifier);
+
+    final target = container
+        .read(tasksProvider)
+        .value!
+        .firstWhere((t) => !t.isDone);
+    expect(target.completedAt, isNull);
+
+    await notifier.toggle(target.id);
+    var updated =
+        container.read(tasksProvider).value!.firstWhere((t) => t.id == target.id);
+    expect(updated.isDone, isTrue);
+    expect(updated.completedAt, isNotNull);
+
+    await notifier.toggle(target.id);
+    updated = container.read(tasksProvider).value!.firstWhere((t) => t.id == target.id);
+    expect(updated.isDone, isFalse);
+    expect(updated.completedAt, isNull);
+  });
+
+  test('save persists edits through the repository', () async {
+    await load();
+    final notifier = container.read(tasksProvider.notifier);
+
+    final original = container
+        .read(tasksProvider)
+        .value!
+        .firstWhere((t) => t.id == 't-2');
+    await notifier.save(original.copyWith(title: 'Review PR #24 — edited'));
+
+    final edited =
+        container.read(tasksProvider).value!.firstWhere((t) => t.id == 't-2');
+    expect(edited.title, 'Review PR #24 — edited');
+    expect(edited.priority, original.priority); // untouched fields stay
+  });
+
+  test('remove deletes and restore puts the same task back (undo)', () async {
+    await load();
+    final notifier = container.read(tasksProvider.notifier);
+    final before = container.read(tasksProvider).value!.length;
+
+    final removed = await notifier.remove('t-7');
+    expect(removed.id, 't-7');
+    expect(container.read(tasksProvider).value, hasLength(before - 1));
+
+    await notifier.restore(removed);
+    final tasks = container.read(tasksProvider).value!;
+    expect(tasks, hasLength(before));
+    expect(tasks.any((t) => t.id == 't-7' && t.title == 'Call grandmother'), isTrue);
+  });
+
+  test('task filters and helpers behave correctly', () {
+    final now = DateTime(2026, 11, 9, 15);
+    final today = Task.dayOf(now);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final tomorrow = today.add(const Duration(days: 1));
+
+    final pending = Task(
+      id: 'a', title: 'Pending today', categoryId: 'c',
+      priority: TaskPriority.high, dueDate: today, createdAt: today,
+    );
+    final overdue = Task(
+      id: 'b', title: 'Overdue', categoryId: 'c',
+      priority: TaskPriority.low, dueDate: yesterday, createdAt: yesterday,
+    );
+    final upcoming = Task(
+      id: 'c', title: 'Upcoming', categoryId: 'c',
+      priority: TaskPriority.medium, dueDate: tomorrow, dueTime: '09:30',
+      createdAt: today,
+    );
+    final done = Task(
+      id: 'd', title: 'Done', categoryId: 'c',
+      priority: TaskPriority.low, dueDate: yesterday, isDone: true,
+      createdAt: yesterday, completedAt: yesterday,
+    );
+
+    expect(pending.isOverdue(now), isFalse);
+    expect(overdue.isOverdue(now), isTrue);
+    expect(done.isOverdue(now), isFalse); // done tasks are never overdue
+    expect(pending.isDueOn(now), isTrue);
+    expect(upcoming.isDueOn(now), isFalse);
+
+    expect(formatDueDate(today, now: now), 'Today');
+    expect(formatDueDate(tomorrow, now: now), 'Tomorrow');
+    expect(formatDueDate(yesterday, now: now), 'Yesterday');
+    expect(formatDueTime('14:05'), '2:05 PM');
+    expect(formatDueTime('00:30'), '12:30 AM');
+    expect(timeOfDayFromDueTime('09:30')!.hour, 9);
+    expect(dueTimeFromTimeOfDay(const TimeOfDay(hour: 9, minute: 5)), '09:05');
+
+    // Sorting: pending first, then date, then time.
+    final list = [done, upcoming, overdue, pending]..sort(Task.sortCompare);
+    expect(list.map((t) => t.id).toList(), ['b', 'a', 'c', 'd']);
+  });
+}

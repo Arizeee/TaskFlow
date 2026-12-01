@@ -1,0 +1,28 @@
+from pathlib import Path
+r=Path('lib')
+for p in r.rglob('*.dart'):
+    if '/mock/' in p.as_posix(): continue
+    s=p.read_text(encoding='utf-8')
+    s=s.replace('data/mock/mock_categories.dart','data/repositories/category_catalog.dart').replace('MockCategories','CategoryCatalog')
+    p.write_text(s,encoding='utf-8')
+p=r/'features/tasks/models/task.dart';s=p.read_text()
+s=s.replace('this.completedAt,','this.completedAt,\n    this.hasDeadline = true,\n    this.apiStatus = \'pending\',\n    this.startDate,')
+s=s.replace('final String id;', 'final String id;\n  final bool hasDeadline;\n  final String apiStatus;\n  final String? startDate;')
+s=s.replace('final a = dayOf(dueDate);','if (!hasDeadline) return false;\n    final a = dayOf(dueDate);')
+s=s.replace('=> !isDone && dayOf', '=> hasDeadline && !isDone && dayOf')
+s=s.replace('createdAt: createdAt,','createdAt: createdAt,\n        hasDeadline: hasDeadline, apiStatus: apiStatus, startDate: startDate,')
+p.write_text(s)
+p=r/'features/habits/models/habit.dart';s=p.read_text()
+s=s.replace('this.completedDates = const <String>{},','this.completedDates = const <String>{},\n    this.serverCurrentStreak, this.serverBestStreak, this.frequency = \'daily\',\n    this.todayStatus = \'not_checked_in\',')
+s=s.replace('final String id;', 'final String id;\n  final int? serverCurrentStreak;\n  final int? serverBestStreak;\n  final String frequency;\n  final String todayStatus;')
+s=s.replace('int currentStreak(DateTime reference) {','int currentStreak(DateTime reference) {\n    if (serverCurrentStreak != null) return serverCurrentStreak!;')
+s=s.replace('int bestStreak() {','int bestStreak() {\n    if (serverBestStreak != null) return serverBestStreak!;')
+s=s.replace('createdAt: createdAt,','createdAt: createdAt,\n        serverCurrentStreak: serverCurrentStreak, serverBestStreak: serverBestStreak,\n        frequency: frequency, todayStatus: todayStatus,')
+p.write_text(s)
+# Tasks without dates must not be presented as due today or upcoming.
+p=r/'features/tasks/providers/tasks_providers.dart';s=p.read_text()
+s=s.replace('!t.isDone && Task.dayOf(t.dueDate)', '!t.isDone && t.hasDeadline && Task.dayOf(t.dueDate)')
+s=s.replace("if (overdue.isNotEmpty) TaskSection", "if (tasks.any((t) => !t.isDone && !t.hasDeadline))\n      TaskSection(title: 'Tanpa deadline', tasks: tasks.where((t) => !t.isDone && !t.hasDeadline).toList()),\n    if (overdue.isNotEmpty) TaskSection")
+p.write_text(s)
+p=r/'features/upcoming/providers/upcoming_providers.dart';s=p.read_text().replace('if (task.isDone) continue;', 'if (task.isDone || !task.hasDeadline) continue;');p.write_text(s)
+p=r/'features/tasks/widgets/task_tile.dart';s=p.read_text().replace('formatDueDate(task.dueDate, now: now)', "task.hasDeadline ? formatDueDate(task.dueDate, now: now) : 'Tanpa deadline'");p.write_text(s)

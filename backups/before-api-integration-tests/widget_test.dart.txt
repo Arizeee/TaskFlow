@@ -1,0 +1,370 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:taskflow/app.dart';
+import 'package:taskflow/core/router/app_router.dart';
+import 'package:taskflow/core/theme/app_colors.dart';
+import 'package:taskflow/features/dashboard/widgets/today_task_tile.dart';
+import 'package:taskflow/shared/widgets/app_text_form_field.dart';
+
+void main() {
+  // Avoid real network font fetches inside the test environment.
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  // Boots the app, flushes the splash timer and skips onboarding so the
+  // test can sign in through the real login screen.
+  Future<void> reachLogin(WidgetTester tester) async {
+    await tester.pumpWidget(const ProviderScope(child: TaskFlowApp()));
+    await tester.pump(const Duration(milliseconds: 2600));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Skip'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  Future<void> signIn(WidgetTester tester) async {
+    await reachLogin(tester);
+    await tester.enterText(find.byType(TextFormField).at(0), 'andi.pratama@example.com');
+    await tester.enterText(find.byType(TextFormField).at(1), 'secret123');
+    await tester.tap(find.text('Sign In'));
+    // Mock latency (900ms) + navigation.
+    await tester.pump(const Duration(milliseconds: 1100));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    // Flush the task repository fetch (500ms) that starts on dashboard load.
+    await tester.pump(const Duration(milliseconds: 700));
+    // Dismiss the "Welcome back!" snackbar so it neither blocks taps near
+    // the bottom edge nor queues later snackbars in CRUD tests.
+    final context = tester.element(find.text("Today's Tasks"));
+    ScaffoldMessenger.of(context).clearSnackBars();
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  testWidgets('TaskFlow boots with the centralized Material 3 theme', (tester) async {
+    await tester.pumpWidget(const ProviderScope(child: TaskFlowApp()));
+    await tester.pump();
+
+    final context = tester.element(find.byType(Navigator).first);
+    final theme = Theme.of(context);
+    expect(theme.useMaterial3, isTrue);
+    expect(theme.colorScheme.primary, AppColors.primary);
+    expect(theme.scaffoldBackgroundColor, AppColors.background);
+    // Inter typography scale is wired through the theme.
+    expect(theme.textTheme.headlineLarge?.fontSize, 28);
+    expect(theme.textTheme.titleLarge?.fontSize, 18);
+
+    // Flush the splash timer so no timer is pending when the test ends.
+    await tester.pump(const Duration(milliseconds: 2600));
+    await tester.pump();
+  });
+
+  testWidgets('first launch: splash routes to onboarding', (tester) async {
+    await tester.pumpWidget(const ProviderScope(child: TaskFlowApp()));
+    await tester.pump();
+
+    // Splash with brand moment.
+    expect(find.text('Organize your day, effortlessly.'), findsOneWidget);
+
+    // Advance past the 2.2s brand delay.
+    await tester.pump(const Duration(milliseconds: 2600));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('All Tasks in One Place'), findsOneWidget);
+    expect(find.text('Skip'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
+  });
+
+  testWidgets('empty login opens dashboard immediately in demo mode', (tester) async {
+    await reachLogin(tester);
+
+    expect(find.text('Welcome back'), findsOneWidget);
+
+    // No credentials or API needed during frontend development.
+    await tester.tap(find.text('Sign In'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 700));
+
+    expect(find.text("Today's Tasks"), findsOneWidget);
+    expect(find.text('Demo'), findsOneWidget);
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
+  testWidgets('register + forgot password routes render correctly from login', (tester) async {
+    // Tall surface so all content is built and findable.
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(800, 1400));
+    await reachLogin(tester);
+
+    expect(find.text('Welcome back'), findsOneWidget);
+
+    // Drive navigation through the real router (same calls the link
+    // buttons make) — pixel-tap geometry is covered in browser E2E.
+    final context = tester.element(find.text('Welcome back'));
+
+    GoRouter.of(context).push(AppRoutes.forgotPassword);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Reset password'), findsOneWidget);
+    expect(find.text('Send Reset Link'), findsOneWidget);
+
+    GoRouter.of(context).pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Welcome back'), findsOneWidget);
+
+    GoRouter.of(context).push(AppRoutes.register);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Create your account'), findsOneWidget);
+    expect(find.text('Confirm Password'), findsOneWidget);
+    expect(find.text('Create Account'), findsOneWidget);
+  });
+
+  testWidgets('valid login lands on the dashboard with stats, tasks and agenda', (tester) async {
+    await signIn(tester);
+
+    // Greeting + date.
+    expect(find.textContaining('Good '), findsOneWidget);
+    expect(find.text('Andi Pratama'), findsOneWidget);
+
+    // Stats row (3 pending, 1 done, 12-day streak).
+    expect(find.text('To-do today'), findsOneWidget);
+    expect(find.text('Done today'), findsOneWidget);
+    expect(find.text('Day streak'), findsOneWidget);
+
+    // Task list (repository-backed) + agenda from the mock providers.
+    expect(find.text("Today's Tasks"), findsOneWidget);
+    expect(find.text('Finish ERD assignment for Database course'), findsOneWidget);
+    expect(find.text("Today's Agenda"), findsOneWidget);
+    expect(find.text('Data Structures Lecture'), findsOneWidget);
+
+    // Navigation shell is present.
+    expect(find.byType(NavigationBar), findsOneWidget);
+  });
+
+  testWidgets('toggling a dashboard task updates its checkbox and stats', (tester) async {
+    await signIn(tester);
+
+    // First task is pending → toggle to done (tap the row; row and
+    // checkbox share the same toggle handler).
+    final firstCheckbox = tester.widget<Checkbox>(
+      find
+          .descendant(
+            of: find.widgetWithText(TodayTaskTile, 'Finish ERD assignment for Database course'),
+            matching: find.byType(Checkbox),
+          )
+          .first,
+    );
+    expect(firstCheckbox.value, isFalse);
+
+    await tester.tap(find.text('Finish ERD assignment for Database course'));
+    // Repository update latency (500ms) + rebuild.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+
+    // Checkbox now checked; 2 to-do / 2 done.
+    expect(
+      tester
+          .widget<Checkbox>(
+            find
+                .descendant(
+                  of: find.widgetWithText(TodayTaskTile, 'Finish ERD assignment for Database course'),
+                  matching: find.byType(Checkbox),
+                )
+                .first,
+          )
+          .value,
+      isTrue,
+    );
+    expect(find.text('2'), findsNWidgets(2));
+  });
+
+  testWidgets('tasks tab shows grouped sections and filter chips work', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    await signIn(tester);
+
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Tasks'),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Header + subtitle.
+    expect(find.text('Tasks'), findsNWidgets(2)); // title + nav label
+    expect(find.textContaining('pending'), findsOneWidget);
+
+    // Grouped sections from the seed data — headers matched by Key so
+    // tile badges/due-labels with the same text don't interfere.
+    expect(find.byKey(const Key('section-Overdue')), findsOneWidget);
+    expect(find.byKey(const Key('section-Today')), findsOneWidget);
+    expect(find.byKey(const Key('section-Upcoming')), findsOneWidget);
+    expect(find.byKey(const Key('section-Completed')), findsOneWidget);
+    expect(find.text('Finish ERD assignment for Database course'), findsOneWidget);
+    expect(find.text('Prepare slides for Monday stand-up'), findsOneWidget);
+    // Overdue badge is rendered on the overdue task.
+    expect(find.text('Overdue'), findsNWidgets(2)); // header + badge
+
+    // Done filter → only completed tasks remain.
+    await tester.tap(find.byKey(const Key('filter-done')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Water the plants'), findsOneWidget);
+    expect(find.text('Finish ERD assignment for Database course'), findsNothing);
+
+    // Today filter → the four due-today tasks.
+    await tester.tap(find.byKey(const Key('filter-today')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Buy groceries for the week'), findsOneWidget);
+    expect(find.text('Prepare slides for Monday stand-up'), findsNothing);
+  });
+
+  testWidgets('add task via the form — appears in the list', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    await signIn(tester);
+
+    // Capture a dashboard context BEFORE switching tabs (the dashboard
+    // branch goes offstage once the Tasks tab is active).
+    final context = tester.element(find.text("Today's Tasks"));
+
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Tasks'),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Open the New Task form through the real router (same call the FAB
+    // makes) — pixel-tap geometry is covered in browser E2E.
+    GoRouter.of(context).push(AppRoutes.newTask);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('New Task'), findsOneWidget);
+
+    // Empty submit → validation error.
+    await tester.tap(find.byKey(const Key('form-save')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Please enter a task title'), findsOneWidget);
+
+    // Fill the form: title + pick the Work category.
+    await tester.enterText(find.byKey(const Key('field-title')), 'Write phase report');
+    await tester.tap(find.text('Work'));
+    await tester.pump();
+
+    await tester.tap(find.byKey(const Key('form-save')));
+    // Repo latency (500ms) → pop → route exit animation completes.
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 700));
+
+    // Back on the list with a confirmation snackbar and the new task.
+    expect(find.text('Task added.'), findsOneWidget);
+    expect(find.text('Write phase report'), findsOneWidget);
+  });
+
+  testWidgets('edit task prefills, delete asks confirmation, undo restores', (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    await signIn(tester);
+
+    // Open the edit form through the router (same call the tile makes).
+    final context = tester.element(find.text("Today's Tasks"));
+    GoRouter.of(context).push(AppRoutes.editTaskPath('t-1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.text('Edit Task'), findsOneWidget);
+    expect(
+      tester
+          .widget<AppTextFormField>(find.byKey(const Key('field-title')))
+          .controller!
+          .text,
+      'Finish ERD assignment for Database course',
+    );
+
+    // Change the title and save.
+    await tester.enterText(find.byKey(const Key('field-title')), 'Finish ERD assignment — updated');
+    await tester.tap(find.byKey(const Key('form-save')));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('Changes saved.'), findsOneWidget);
+    expect(find.text('Finish ERD assignment — updated'), findsOneWidget);
+
+    // Clear the "Changes saved." snackbar so "Task deleted." shows
+    // immediately instead of queueing behind it.
+    ScaffoldMessenger.of(context).clearSnackBars();
+    await tester.pump(const Duration(milliseconds: 500));
+
+    // Delete → confirmation dialog → snackbar with Undo.
+    GoRouter.of(context).push(AppRoutes.editTaskPath('t-1'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byKey(const Key('form-delete')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Delete this task?'), findsOneWidget);
+
+    await tester.tap(find.text('Delete'));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('Task deleted.'), findsOneWidget);
+    expect(find.text('Finish ERD assignment — updated'), findsNothing);
+
+    // Undo brings it back with the same id.
+    await tester.tap(find.text('Undo'));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(find.text('Finish ERD assignment — updated'), findsOneWidget);
+  });
+
+  testWidgets('bottom navigation switches tabs and back (state kept)', (tester) async {
+    await signIn(tester);
+
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Schedule'),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Phase 5'), findsOneWidget);
+    expect(find.text('Calendar & agenda'), findsOneWidget);
+
+    await tester.tap(find.descendant(
+      of: find.byType(NavigationBar),
+      matching: find.text('Profile'),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Coming soon'), findsOneWidget);
+
+    // Back home — dashboard content is still there (indexed stack).
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text("Today's Tasks"), findsOneWidget);
+  });
+
+  testWidgets('sign out from the dashboard returns to login', (tester) async {
+    await signIn(tester);
+
+    await tester.tap(find.byKey(const Key('dashboard-user-menu')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    await tester.tap(find.text('Sign out'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // Router guard sends the user back to the auth flow.
+    expect(find.text('Welcome back'), findsOneWidget);
+  });
+}

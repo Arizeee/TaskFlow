@@ -1,0 +1,191 @@
+{
+  "info": {
+    "name": "TaskFlow AI Smart Planner - Manual Tests",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Belum dijalankan. Isi token login, sesuaikan tanggal, lalu salin plan_id dan item_id dari response generate. Tidak ada secret Groq atau test scripts."
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8000/api"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "plan_id",
+      "value": ""
+    },
+    {
+      "key": "item_id",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1 Generate draft (belum menyimpan schedules)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/generate",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"prompt\": \"Belajar pemrograman 2 jam setiap hari, olahraga 30 menit tiga kali seminggu, dan proyek prioritas tinggi 1 jam setiap malam.\",\n  \"start_date\": \"2026-11-23\",\n  \"end_date\": \"2026-11-29\",\n  \"timezone\": \"Asia/Jakarta\",\n  \"preferences\": {\n    \"day_start\": \"07:00\",\n    \"day_end\": \"22:00\",\n    \"break_minutes\": 15,\n    \"default_duration_minutes\": 60,\n    \"notes\": \"Utamakan proyek pada malam hari.\"\n  }\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "2 List plans",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans?per_page=15&page=1"
+      }
+    },
+    {
+      "name": "3 Detail plan",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/{{plan_id}}"
+      }
+    },
+    {
+      "name": "4 Edit item UTC (sesuaikan waktu agar tidak bentrok)",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/{{plan_id}}/items/{{item_id}}",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"Mengerjakan proyek\",\n  \"description\": \"Selesaikan modul laporan\",\n  \"activity_type\": \"proyek\",\n  \"priority\": \"high\",\n  \"start_datetime\": \"2026-11-23 12:00:00\",\n  \"end_datetime\": \"2026-11-23 13:00:00\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "5 Delete draft item (opsional)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/{{plan_id}}/items/{{item_id}}"
+      }
+    },
+    {
+      "name": "6 Approve (ulangi untuk memeriksa idempotensi)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/{{plan_id}}/approve"
+      }
+    },
+    {
+      "name": "7 List active schedules",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/schedules?per_page=100"
+      }
+    },
+    {
+      "name": "8 Delete plan (jadwal aktif tetap ada)",
+      "request": {
+        "method": "DELETE",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/ai/plans/{{plan_id}}"
+      }
+    }
+  ]
+}
